@@ -1062,6 +1062,9 @@ public:
 	UPROPERTY(EditAnywhere)
 	EHexGridDirection FacingDirection;
 
+	// equality operator
+	bool operator==(const FHexGridTransform& Other) const = default;
+
 };
 
 
