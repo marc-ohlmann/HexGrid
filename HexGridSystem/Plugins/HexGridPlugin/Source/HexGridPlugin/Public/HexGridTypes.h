@@ -1346,6 +1346,159 @@ struct THexGridPathfindingProperties
 		return OutCost;
 	}
 
+	// Single-pass bounded Dijkstra returning all reachable nodes within [MinimumCost, MaximumCost]
+	// and their exact minimum traversal costs. Pass MaxTileDistance < 0 for no tile-radius cap.
+	FORCEINLINE EGraphAStarResult FindNodesWithinTraversalCostRange(
+		FHexGridCoordinate const& StartNode,
+		const int MaxTileDistance,
+		const FVector::FReal MinimumCost,
+		const FVector::FReal MaximumCost,
+		TMap<FHexGridCoordinate, FVector::FReal>& OutNodeCosts,
+		bool bIncludeStartNode = false
+	) const
+	{
+		const FNodeRef StartRef = GetTileIndexFromCoordinate(StartNode);
+		if (IsValidRef(StartRef) == false)
+		{
+			return EGraphAStarResult::GoalUnreachable;
+		}
+
+		const int TotalTiles = GetTotalNumberOfTiles();
+		TArray<FVector::FReal> BestCosts;
+		BestCosts.Init(TNumericLimits<FVector::FReal>::Max(), TotalTiles);
+		BestCosts[StartRef] = 0.0;
+
+		struct FOpenNode
+		{
+			FVector::FReal Cost;
+			FNodeRef NodeRef;
+
+			bool operator<(const FOpenNode& Other) const
+			{
+				return Cost < Other.Cost;
+			}
+		};
+
+		TArray<FOpenNode> OpenHeap;
+		OpenHeap.Reserve(TotalTiles);
+		OpenHeap.HeapPush(FOpenNode{ 0.0, StartRef });
+
+		while (OpenHeap.Num() > 0)
+		{
+			FOpenNode Current;
+			OpenHeap.HeapPop(Current, EAllowShrinking::No);
+
+			// Skip stale heap entry if a cheaper path was already finalized
+			if (Current.Cost > BestCosts[Current.NodeRef] + UE_KINDA_SMALL_NUMBER)
+			{
+				continue;
+			}
+
+			// Min-heap with non-negative edge costs: everything remaining exceeds MaximumCost
+			if (Current.Cost > MaximumCost + UE_KINDA_SMALL_NUMBER)
+			{
+				break;
+			}
+
+			const TTileDataType CurrentTile = GetTileFromIndex(Current.NodeRef);
+			const FHexGridCoordinate CurrentCoord = GetCoordinateFromTile(CurrentTile);
+
+			if ((Current.NodeRef != StartRef || bIncludeStartNode) &&
+				Current.Cost >= MinimumCost - UE_KINDA_SMALL_NUMBER)
+			{
+				OutNodeCosts.Add(CurrentCoord, Current.Cost);
+			}
+
+			const FHexGridCoordinateList Neighbors = CurrentCoord.GetNeighbors();
+			for (int32 i = 0; i < Neighbors.Num(); ++i)
+			{
+				const FHexGridCoordinate& NeighborCoord = Neighbors[i];
+				if (MaxTileDistance >= 0 &&
+					FHexGridCoordinate::Distance(StartNode, NeighborCoord) > MaxTileDistance)
+				{
+					continue;
+				}
+
+				const FNodeRef NeighborRef = GetTileIndexFromCoordinate(NeighborCoord);
+				if (IsValidRef(NeighborRef) == false)
+				{
+					continue;
+				}
+
+				const TTileDataType NeighborTile = GetTileFromIndex(NeighborRef);
+				if (TTileDataType::IsTraversalAllowed(CurrentTile, NeighborTile) == false)
+				{
+					continue;
+				}
+
+				const FVector::FReal StepCost = TTileDataType::GetTraversalCost(CurrentTile, NeighborTile);
+				if (StepCost < 0.0)
+				{
+					continue;
+				}
+
+				const FVector::FReal NewCost = Current.Cost + StepCost;
+				if (NewCost <= MaximumCost + UE_KINDA_SMALL_NUMBER &&
+					NewCost + UE_KINDA_SMALL_NUMBER < BestCosts[NeighborRef])
+				{
+					BestCosts[NeighborRef] = NewCost;
+					OpenHeap.HeapPush(FOpenNode{ NewCost, NeighborRef });
+				}
+			}
+		}
+
+
+		return OutNodeCosts.Num() > 0 ? EGraphAStarResult::SearchSuccess : EGraphAStarResult::SearchFail;
+	}
+
+	// find all nodes that are valid paths with a total traversal cost within the given range
+	// only searches tiles that are within the given tile distance from the start node because 
+	// searching the whole graph can cause hitches
+	FORCEINLINE EGraphAStarResult FindNodesWithinTileDistanceAndWithTraversalCostInRange(
+		FHexGridCoordinate const& StartNode,
+		const int TileDistance,
+		const FVector::FReal MinimumCost,
+		const FVector::FReal MaximumCost,
+		FHexGridCoordinateList& OutNodes) const
+	{
+		TMap<FHexGridCoordinate, FVector::FReal> NodeCosts;
+		const EGraphAStarResult Result = FindNodesWithinTraversalCostRange(
+			StartNode,
+			TileDistance,
+			MinimumCost,
+			MaximumCost,
+			NodeCosts,
+			false
+		);
+
+		OutNodes.List.Reserve(OutNodes.List.Num() + NodeCosts.Num());
+		for (const TPair<FHexGridCoordinate, FVector::FReal>& Pair : NodeCosts)
+		{
+			OutNodes.Add(Pair.Key);
+		}
+
+
+		return Result;
+	}
+
+	// find all nodes that are valid paths with a total traversal cost below the given maximum
+	// only searches tiles that are within the given tile distance from the start node because 
+	// searching the whole graph can cause hitches
+	FORCEINLINE EGraphAStarResult FindNodesWithinTileDistanceAndWithMaxTraversalCost(
+		FHexGridCoordinate const& StartNode,
+		const int TileDistance,
+		const FVector::FReal MaximumCost,
+		FHexGridCoordinateList& OutNodes) const
+	{
+		return FindNodesWithinTileDistanceAndWithTraversalCostInRange(
+			StartNode,
+			TileDistance,
+			0.0,
+			MaximumCost,
+			OutNodes
+		);
+	}
+
 	// find all nodes that are valid paths with a provided cost-function that returns a value within the given range
 	// only searches tiles that are within the given tile distance from the start node because 
 	// searching the whole graph can cause hitches
@@ -1397,44 +1550,6 @@ struct THexGridPathfindingProperties
 		return FinalResult;
 	}
 
-	// find all nodes that are valid paths with a total traversal cost within the given range
-	// only searches tiles that are within the given tile distance from the start node because 
-	// searching the whole graph can cause hitches
-	FORCEINLINE EGraphAStarResult FindNodesWithinTileDistanceAndWithTraversalCostInRange(
-		FHexGridCoordinate const& StartNode,
-		const int TileDistance,
-		const FVector::FReal MinimumCost,
-		const FVector::FReal MaximumCost,
-		FHexGridCoordinateList& OutNodes) const
-	{
-		return FindNodesWithinTileDistanceAndWithCostFunctionInRange(
-			StartNode,
-			TileDistance,
-			0.0,
-			MaximumCost,
-			&THexGridPathfindingProperties<TTileDataType>::GetPathTraversalCost,
-			OutNodes
-		);
-	}
-
-	// find all nodes that are valid paths with a total traversal cost below the given maximum
-	// only searches tiles that are within the given tile distance from the start node because 
-	// searching the whole graph can cause hitches
-	FORCEINLINE EGraphAStarResult FindNodesWithinTileDistanceAndWithMaxTraversalCost(
-		FHexGridCoordinate const& StartNode,
-		const int TileDistance,
-		const FVector::FReal MaximumCost,
-		FHexGridCoordinateList& OutNodes) const
-	{
-		return FindNodesWithinTileDistanceAndWithTraversalCostInRange(
-			StartNode,
-			TileDistance,
-			0.0,
-			MaximumCost,
-			OutNodes
-		);
-	}
-
 	// find all nodes that are valid paths with a total heuristic cost within the given range
 	// only searches tiles that are within the given tile distance from the start node because 
 	// searching the whole graph can cause hitches
@@ -1448,7 +1563,7 @@ struct THexGridPathfindingProperties
 		return FindNodesWithinTileDistanceAndWithCostFunctionInRange(
 			StartNode,
 			TileDistance,
-			0.0,
+			MinimumCost,
 			MaximumCost,
 			&THexGridPathfindingProperties<TTileDataType>::GetPathHeuristicCost,
 			OutNodes
