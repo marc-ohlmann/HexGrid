@@ -266,7 +266,8 @@ void UHexGridNavigationComponent::SetGridTransformOverDuration(FHexGridTransform
 	if (UMathTypes::IsRealNegativeOrNearlyZero(Duration))
 	{
 		L_WARN(HexGrid, "invalid duration -- snapping to location instead");
-		SnapToGridTransform();
+		SetGridTransform(TargetGridTransform, true);
+		FinishChangingTransform();
 		return;
 	}
 
@@ -462,6 +463,12 @@ void UHexGridNavigationComponent::StartTraversingPath(FHexGridCoordinateList con
 		OnPathTraversalStarted.Broadcast();
 	}
 
+	if (Path.Num() <= 1)
+	{
+		StopTraversingPath(true);
+		return;
+	}
+
 	StartNextStepAlongPath();
 
 
@@ -471,15 +478,16 @@ void UHexGridNavigationComponent::StartTraversingPath(FHexGridCoordinateList con
 
 void UHexGridNavigationComponent::StopTraversingPath(bool bDidReachEndOfPath)
 {
+	_bIsChangingTransform = false;
+	_PathCoordinates.Reset();
+	_PathTraversalIndex = -1;
+
 	HandlePathTraversalFinished(bDidReachEndOfPath);
 
 	if (OnPathTraversalFinished.IsBound())
 	{
 		OnPathTraversalFinished.Broadcast(bDidReachEndOfPath);
 	}
-
-	_PathCoordinates.Reset();
-	_PathTraversalIndex = -1;
 
 
 	return;
@@ -509,9 +517,8 @@ void UHexGridNavigationComponent::StartNextStepAlongPath()
 
 	if (ShouldTurnToFaceEachStepAlongPath() == false || IsFacingNextStepAlongPath())
 	{
-		SetGridCoordinateOverDuration(NextCoordinate, _ChangeTransformDuration);
-
 		_PathTraversalIndex += 1;
+		SetGridCoordinateOverDuration(NextCoordinate, _ChangeTransformDuration);
 	}
 	else if (ShouldTurnAndMoveOnEachStep())
 	{
@@ -519,11 +526,11 @@ void UHexGridNavigationComponent::StartNextStepAlongPath()
 
 		const EHexGridDirection NextCoordinateDirection = _CurrentGridTransform.Coordinate.GetNearestDirectionTowardsCoordinate(NextCoordinate);
 
-		// Apply both the Coordinate and the Direction to the transform change
-		SetGridTransformOverDuration(FHexGridTransform(NextCoordinate, NextCoordinateDirection), _ChangeTransformDuration);
-
 		// Increment index immediately because we are physically moving to the tile
 		_PathTraversalIndex += 1;
+
+		// Apply both the Coordinate and the Direction to the transform change
+		SetGridTransformOverDuration(FHexGridTransform(NextCoordinate, NextCoordinateDirection), _ChangeTransformDuration);
 	}
 	else
 	{
