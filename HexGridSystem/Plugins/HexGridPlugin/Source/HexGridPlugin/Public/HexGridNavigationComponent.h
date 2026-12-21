@@ -170,6 +170,9 @@ public:
 	// check if direct interpolation is being used
 	bool IsUsingDirectInterpolation() const { return _bUseDirectInterpolation; }
 
+	// cancel an active transform change over time
+	void CancelChangingTransform();
+
 protected:
 
 	// called every frame during timed transform interpolation with the actor's live world location and normalized progress [0, 1]

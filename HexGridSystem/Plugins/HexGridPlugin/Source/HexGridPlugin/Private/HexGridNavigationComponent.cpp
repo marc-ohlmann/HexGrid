@@ -81,6 +81,7 @@ void UHexGridNavigationComponent::SetGridTransform(FHexGridTransform const& Targ
 
 	if (bSnapToGrid)
 	{
+		CancelChangingTransform();
 		SnapToGridTransform();
 	}
 
@@ -298,6 +299,11 @@ void UHexGridNavigationComponent::SetGridTransformOverDurationWithArc(
 	bool bSuppressLocomotionAnimation
 )
 {
+	if (IsTraversingPath())
+	{
+		StopTraversingPath(false);
+	}
+
 	if (UMathTypes::IsRealNegativeOrNearlyZero(Duration))
 	{
 		ResetTransformInterpolationOverrides();
@@ -311,8 +317,8 @@ void UHexGridNavigationComponent::SetGridTransformOverDurationWithArc(
 	_ChangeTransformHeightCurve = HeightArcCurve;
 	_bSuppressLocomotionAnimation = bSuppressLocomotionAnimation;
 
-	SetGridTransform(TargetGridTransform, false);
 	StartChangingTransformOverDuration(Duration);
+	SetGridTransform(TargetGridTransform, false);
 
 
 	return;
@@ -679,6 +685,18 @@ void UHexGridNavigationComponent::ResetTransformInterpolationOverrides()
 	_ChangeTransformPeakArcHeight = 0.f;
 	_ChangeTransformHeightCurve.Reset();
 	_bSuppressLocomotionAnimation = false;
+
+
+	return;
+}
+
+
+void UHexGridNavigationComponent::CancelChangingTransform()
+{
+	_bIsChangingTransform = false;
+	_ChangeTransformDuration = 0.f;
+	_ChangeTransformDurationBuffer = 0.f;
+	ResetTransformInterpolationOverrides();
 
 
 	return;
