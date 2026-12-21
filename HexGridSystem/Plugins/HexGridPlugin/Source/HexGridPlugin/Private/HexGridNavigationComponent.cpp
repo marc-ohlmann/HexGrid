@@ -9,6 +9,7 @@
 
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
+#include "Curves/CurveFloat.h"
 
 
 UHexGridNavigationComponent::UHexGridNavigationComponent()
@@ -21,6 +22,12 @@ UHexGridNavigationComponent::UHexGridNavigationComponent()
 	, _ChangeTransformDuration(0.f)
 	, _ChangeTransformDurationBuffer(0.f)
 	, _GridLocationWorldOffset(FVector::ZeroVector)
+	, _ChangeTransformStartWorldLocation(FVector::ZeroVector)
+	, _ChangeTransformStartWorldRotation(FRotator::ZeroRotator)
+	, _bUseDirectInterpolation(false)
+	, _ChangeTransformPeakArcHeight(0.f)
+	, _ChangeTransformHeightCurve(nullptr)
+	, _bSuppressLocomotionAnimation(false)
 	, OnPathTraversalStarted()
 	, OnPathTraversalFinished()
 	, _PathCoordinates()
@@ -235,6 +242,8 @@ void UHexGridNavigationComponent::StartChangingTransformOverDuration(const float
 	_bIsChangingTransform = true;
 	_ChangeTransformDuration = Duration;
 	_ChangeTransformDurationBuffer = 0.f;
+	_ChangeTransformStartWorldLocation = GetOwnerLocation();
+	_ChangeTransformStartWorldRotation = GetOwnerRotation();
 
 
 	return;
@@ -263,6 +272,8 @@ void UHexGridNavigationComponent::SetGridCoordinateOverDuration(FHexGridCoordina
 
 void UHexGridNavigationComponent::SetGridTransformOverDuration(FHexGridTransform const& TargetGridTransform, const float Duration)
 {
+	ResetTransformInterpolationOverrides();
+	
 	if (UMathTypes::IsRealNegativeOrNearlyZero(Duration))
 	{
 		L_WARN(HexGrid, "invalid duration -- snapping to location instead");
@@ -279,47 +290,117 @@ void UHexGridNavigationComponent::SetGridTransformOverDuration(FHexGridTransform
 }
 
 
+void UHexGridNavigationComponent::SetGridTransformOverDurationWithArc(
+	FHexGridTransform const& TargetGridTransform,
+	const float Duration,
+	const float PeakArcHeight,
+	UCurveFloat* HeightArcCurve,
+	bool bSuppressLocomotionAnimation
+)
+{
+	if (UMathTypes::IsRealNegativeOrNearlyZero(Duration))
+	{
+		ResetTransformInterpolationOverrides();
+		SetGridTransform(TargetGridTransform, true);
+		FinishChangingTransform();
+		return;
+	}
+
+	_bUseDirectInterpolation = true;
+	_ChangeTransformPeakArcHeight = PeakArcHeight;
+	_ChangeTransformHeightCurve = HeightArcCurve;
+	_bSuppressLocomotionAnimation = bSuppressLocomotionAnimation;
+
+	SetGridTransform(TargetGridTransform, false);
+	StartChangingTransformOverDuration(Duration);
+
+
+	return;
+}
+
 
 void UHexGridNavigationComponent::OnTick_ChangeTransformOverDuration(float DeltaTime)
 {
-	if (IsChangingTransform())
+	if (IsChangingTransform() == false)
 	{
-		_ChangeTransformDurationBuffer += DeltaTime;
-		float alpha = _ChangeTransformDurationBuffer / _ChangeTransformDuration;
-		bool bFinishedChangingTransform = false;
+		return;
+	}
 
-		if (UMathTypes::IsRealGreaterThan(alpha, 1.f))
+	_ChangeTransformDurationBuffer += DeltaTime;
+	float Alpha = _ChangeTransformDurationBuffer / _ChangeTransformDuration;
+	bool bFinishedChangingTransform = false;
+
+	if (UMathTypes::IsRealGreaterThan(Alpha, 1.f) || UMathTypes::IsRealNearlyZero(Alpha - 1.f))
+	{
+		Alpha = 1.f;
+		bFinishedChangingTransform = true;
+	}
+
+	const FVector TargetWorldLocation = GetGridCoordinateWorldLocation(true);
+	const FRotator TargetFacingRotator = GetGridFacingDirectionWorldRotation();
+
+	if (_bUseDirectInterpolation)
+	{
+		FVector InterpLocation = TargetWorldLocation;
+		if (bFinishedChangingTransform == false)
 		{
-			alpha = 1.f;
-			bFinishedChangingTransform = true;
+			InterpLocation = FMath::Lerp(_ChangeTransformStartWorldLocation, TargetWorldLocation, Alpha);
+
+			if (UMathTypes::IsRealNearlyZero(_ChangeTransformPeakArcHeight) == false)
+			{
+				UCurveFloat* HeightCurve = UMCommon::SafelyDereferenceWeakObjectPtr(_ChangeTransformHeightCurve);
+				const float ArcFactor = UMCommon::IsUObjectPointerSafe(HeightCurve)
+					? HeightCurve->GetFloatValue(Alpha)
+					: (4.f * Alpha * (1.f - Alpha));
+
+				InterpLocation.Z += _ChangeTransformPeakArcHeight * ArcFactor;
+			}
 		}
 
+		SetOwnerLocation(InterpLocation);
+
+		if (bFinishedChangingTransform)
+		{
+			SetOwnerRotation(TargetFacingRotator);
+		}
+		else if (UMathTypes::AreRotationsNearlyEqual(_ChangeTransformStartWorldRotation, TargetFacingRotator) == false)
+		{
+			const FRotator InterpRotator = FQuat::Slerp(
+				_ChangeTransformStartWorldRotation.Quaternion(),
+				TargetFacingRotator.Quaternion(),
+				Alpha
+			).Rotator();
+			SetOwnerRotation(InterpRotator);
+		}
+	}
+	else
+	{
 		// location
 		{
 			const FVector CurrentWorldLocation = GetOwnerLocation();
-			const FVector TargetWorldLocation = GetGridCoordinateWorldLocation(true);
 			if (UMathTypes::AreVectorsNearlyEqual(CurrentWorldLocation, TargetWorldLocation) == false)
 			{
-				const FVector LerpVector = FMath::Lerp(CurrentWorldLocation, TargetWorldLocation, alpha);
+				const FVector LerpVector = FMath::Lerp(CurrentWorldLocation, TargetWorldLocation, Alpha);
 				SetOwnerLocation(LerpVector);
 			}
 		}
 
 		// rotation
 		{
-			const FRotator TargetFacingRotator = GetGridFacingDirectionWorldRotation();
 			const FRotator CurrentWorldRotation = GetOwnerRotation();
 			if (UMathTypes::AreRotationsNearlyEqual(CurrentWorldRotation, TargetFacingRotator) == false)
 			{
-				const FRotator LerpRotator = FMath::Lerp(CurrentWorldRotation, TargetFacingRotator, alpha);
+				const FRotator LerpRotator = FMath::Lerp(CurrentWorldRotation, TargetFacingRotator, Alpha);
 				SetOwnerRotation(LerpRotator);
 			}
 		}
+	}
 
-		if (bFinishedChangingTransform)
-		{
-			FinishChangingTransform();
-		}
+	HandleTransformInterpolationTick(GetOwnerLocation(), Alpha);
+
+	if (bFinishedChangingTransform)
+	{
+		FinishChangingTransform();
 	}
 
 
@@ -479,6 +560,7 @@ void UHexGridNavigationComponent::StartTraversingPath(FHexGridCoordinateList con
 void UHexGridNavigationComponent::StopTraversingPath(bool bDidReachEndOfPath)
 {
 	_bIsChangingTransform = false;
+	ResetTransformInterpolationOverrides();
 	_PathCoordinates.Reset();
 	_PathTraversalIndex = -1;
 
@@ -547,6 +629,7 @@ void UHexGridNavigationComponent::StartNextStepAlongPath()
 void UHexGridNavigationComponent::FinishChangingTransform()
 {
 	_bIsChangingTransform = false;
+	ResetTransformInterpolationOverrides();
 
 	if (OnGridTransformChangeOverDurationFinished.IsBound())
 	{
@@ -584,6 +667,18 @@ void UHexGridNavigationComponent::SetTurnToFaceEachStepAlongPathEnabled(bool bEn
 void UHexGridNavigationComponent::SetTurnAndMoveOnEachStepEnabled(bool bEnabled)
 { 
 	_bShouldTurnAndMoveOnEachStep = bEnabled;
+
+
+	return;
+}
+
+
+void UHexGridNavigationComponent::ResetTransformInterpolationOverrides()
+{
+	_bUseDirectInterpolation = false;
+	_ChangeTransformPeakArcHeight = 0.f;
+	_ChangeTransformHeightCurve.Reset();
+	_bSuppressLocomotionAnimation = false;
 
 
 	return;

@@ -9,6 +9,7 @@
 
 
 class AHexGrid;
+class UCurveFloat;
 
 
 /*
@@ -132,8 +133,27 @@ public:
 	// change location and rotation to a given grid transform on the current grid over a duration of time
 	void SetGridTransformOverDuration(FHexGridTransform const& TargetGridTransform, const float Duration);
 
+	// change location and rotation to a given grid transform over a duration using direct interpolation
+	// with optional parabolic/curve Z arc height and locomotion animation suppression
+	void SetGridTransformOverDurationWithArc(
+		FHexGridTransform const& TargetGridTransform,
+		const float Duration,
+		const float PeakArcHeight = 0.f,
+		UCurveFloat* HeightArcCurve = nullptr,
+		bool bSuppressLocomotionAnimation = false
+	);
+
 	// check if this component is changing it's transform over a duration
 	bool IsChangingTransform() const { return _bIsChangingTransform; }
+
+	// true while the current timed transform change should suppress standard walk/run animation state
+	bool IsLocomotionAnimationSuppressed() const { return _bSuppressLocomotionAnimation; }
+
+	// check if locomotion should be animated
+	bool ShouldAnimateLocomotion() const
+	{
+		return IsChangingTransform() && IsLocomotionAnimationSuppressed() == false;
+	}
 
 	// delegate broadcasts after the current transform is changed
 	FOnGridTransformChanged OnGridTransformChanged;
@@ -146,6 +166,11 @@ public:
 	
 	// get the world offset used when snapping to grid locations
 	FVector GetGridLocationWorldOffset() const { return _GridLocationWorldOffset; }
+
+protected:
+
+	// called every frame during timed transform interpolation with the actor's live world location and normalized progress [0, 1]
+	virtual void HandleTransformInterpolationTick(FVector const& CurrentWorldLocation, const float Alpha) {}
 
 private:
 
@@ -207,6 +232,32 @@ private:
 
 	// begin changing the owner transform to the current grid transform
 	void StartChangingTransformOverDuration(float Duration);
+
+	// cached world start transform for direct / arched interpolation
+	UPROPERTY(Transient)
+	FVector _ChangeTransformStartWorldLocation;
+
+	UPROPERTY(Transient)
+	FRotator _ChangeTransformStartWorldRotation;
+
+	// when true, OnTick_ChangeTransformOverDuration interpolates directly from cached start to target
+	UPROPERTY(Transient)
+	bool _bUseDirectInterpolation;
+
+	// peak vertical offset applied at arc midpoint (0 = flat travel)
+	UPROPERTY(Transient)
+	float _ChangeTransformPeakArcHeight;
+
+	// optional normalized height curve sampled over Alpha [0, 1] (multiplied by _ChangeTransformPeakArcHeight)
+	UPROPERTY(Transient)
+	TWeakObjectPtr<UCurveFloat> _ChangeTransformHeightCurve;
+
+	// when true, flags this timed transform as a forced displacement rather than standard locomotion
+	UPROPERTY(Transient)
+	bool _bSuppressLocomotionAnimation;
+
+	// clears direct-interpolation and arc overrides
+	void ResetTransformInterpolationOverrides();
 
 	//
 
