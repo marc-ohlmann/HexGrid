@@ -283,8 +283,8 @@ void UHexGridNavigationComponent::SetGridTransformOverDuration(FHexGridTransform
 		return;
 	}
 
-	SetGridTransform(TargetGridTransform, false);
 	StartChangingTransformOverDuration(Duration);
+	SetGridTransform(TargetGridTransform, false);
 
 
 	return;
