@@ -167,6 +167,9 @@ public:
 	// get the world offset used when snapping to grid locations
 	FVector GetGridLocationWorldOffset() const { return _GridLocationWorldOffset; }
 
+	// check if direct interpolation is being used
+	bool IsUsingDirectInterpolation() const { return _bUseDirectInterpolation; }
+
 protected:
 
 	// called every frame during timed transform interpolation with the actor's live world location and normalized progress [0, 1]
